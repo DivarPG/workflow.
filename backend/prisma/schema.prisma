@@ -1,0 +1,78 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum PeriodKind {
+  WORK
+  SHORT_BREAK
+  LONG_BREAK
+}
+
+enum PeriodStatus {
+  COMPLETED
+  FINISHED_EARLY
+}
+
+model User {
+  id           String         @id @default(uuid()) @db.Uuid
+  email        String         @unique
+  passwordHash String
+  createdAt    DateTime       @default(now())
+
+  settings     TimerSettings?
+  tags         Tag[]
+  periods      PeriodRecord[]
+}
+
+model TimerSettings {
+  userId            String   @id @db.Uuid
+  workMinutes       Int      @default(25)
+  shortBreakMinutes Int      @default(5)
+  longBreakMinutes  Int      @default(30)
+  longBreakEvery    Int      @default(4)
+  updatedAt         DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Tag {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String    @db.Uuid
+  name        String
+  color       String
+  deletedAt   DateTime?
+  updatedAt   DateTime  @updatedAt
+
+  user    User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  periods PeriodRecord[]
+
+  @@index([userId])
+}
+
+model PeriodRecord {
+  id             String       @id @default(uuid()) @db.Uuid
+  userId         String       @db.Uuid
+  tagId          String?      @db.Uuid
+  kind           PeriodKind
+  status         PeriodStatus
+  plannedSeconds Int
+  elapsedSeconds Int
+  startedAt      DateTime
+  endedAt        DateTime
+  updatedAt      DateTime     @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tag  Tag? @relation(fields: [tagId], references: [id], onDelete: SetNull)
+
+  @@index([userId, endedAt])
+}
