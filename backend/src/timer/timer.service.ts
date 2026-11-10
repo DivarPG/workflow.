@@ -167,13 +167,43 @@ export class TimerService implements OnModuleInit, OnModuleDestroy {
     return JSON.parse(saved) as TimerState;
   }
 
-  private getSettings(userId: string) {
-    return this.prisma.timerSettings.findUnique({ where: { userId } });
+  async updateSettings(
+    userId: string,
+    changes: Partial<Omit<TimerSettings, 'userId' | 'updatedAt'>>,
+  ) {
+    if (Object.values(changes).every((value) => value === undefined)) {
+      return this.getSettings(userId);
+    }
+
+    return this.prisma.timerSettings.upsert({
+      where: { userId },
+      update: changes,
+      create: { ...changes, userId },
+      omit: { userId: true, updatedAt: true },
+    });
+  }
+
+  async getSettings(userId: string) {
+    const settings = await this.prisma.timerSettings.findUnique({
+      where: { userId },
+      omit: { userId: true, updatedAt: true },
+    });
+
+    return (
+      settings ?? {
+        workMinutes: 25,
+        shortBreakMinutes: 5,
+        longBreakMinutes: 30,
+        longBreakEvery: 4,
+        autoStartBreaks: false,
+        autoStartWork: false,
+      }
+    );
   }
 
   private async planNextPeriod(
     userId: string,
-    settings: TimerSettings | null,
+    settings: Omit<TimerSettings, 'userId' | 'updatedAt'>,
   ): Promise<TimerState> {
     const kind = await this.getNextPeriodKind(
       userId,
