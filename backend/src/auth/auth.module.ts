@@ -3,6 +3,8 @@ import { AuthService } from './auth.service.js';
 import { AuthController } from './auth.controller.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { JwtModule } from '@nestjs/jwt';
+import { PassportModule } from '@nestjs/passport';
+import { VkStrategy } from './vk.strategy.js';
 
 @Module({
   imports: [
@@ -11,8 +13,9 @@ import { JwtModule } from '@nestjs/jwt';
       secret: process.env.JWT_SECRET,
       signOptions: { expiresIn: '15m' },
     }),
+    PassportModule.register({ session: false }),
   ],
-  providers: [AuthService],
+  providers: [AuthService, VkStrategy],
   controllers: [AuthController],
 })
 export class AuthModule {}

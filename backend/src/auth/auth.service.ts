@@ -44,6 +44,40 @@ export class AuthService {
     return this.generateToken(user.id);
   }
 
+  async loginWithVk(providerUserId: string) {
+    const vkAccount = { provider: 'VK' as const, providerUserId };
+    const where = { provider_providerUserId: vkAccount };
+    const select = { userId: true } as const;
+
+    let account: { userId: string } | null;
+
+    try {
+      account = await this.prisma.oAuthAccount.upsert({
+        where,
+        update: {},
+        create: {
+          ...vkAccount,
+          user: { create: { settings: { create: {} } } },
+        },
+        select,
+      });
+    } catch (error) {
+      if (
+        !(error instanceof Prisma.PrismaClientKnownRequestError) ||
+        error.code !== 'P2002'
+      ) {
+        throw error;
+      }
+
+      account = await this.prisma.oAuthAccount.findUnique({ where, select });
+      if (!account) {
+        throw error;
+      }
+    }
+
+    return this.generateToken(account.userId);
+  }
+
   private generateToken(userId: string) {
     const payload = { sub: userId };
     return { access_token: this.jwtService.sign(payload) };
