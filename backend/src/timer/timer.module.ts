@@ -1,0 +1,11 @@
+import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module.js';
+import { TimerGateway } from './timer.gateway.js';
+import { TimerService } from './timer.service.js';
+import { PrismaModule } from '../prisma/prisma.module.js';
+
+@Module({
+  imports: [AuthModule, PrismaModule],
+  providers: [TimerGateway, TimerService],
+})
+export class TimerModule {}

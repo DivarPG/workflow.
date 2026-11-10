@@ -17,6 +17,7 @@ import { JwtStrategy } from './jwt.strategy.js';
     PassportModule.register({ session: false }),
   ],
   providers: [AuthService, VkStrategy, JwtStrategy],
+  exports: [JwtModule],
   controllers: [AuthController],
 })
 export class AuthModule {}
