@@ -3,9 +3,10 @@ import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { createClient } from 'redis';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service.js';
+import type { TimerSettings } from '../generated/prisma/client.js';
 
 export type TimerState = {
-  kind: 'WORK';
+  kind: 'WORK' | 'SHORT_BREAK' | 'LONG_BREAK';
   startedAt: number;
   periodId?: string;
   plannedSeconds?: number;
@@ -26,6 +27,12 @@ const transitionScript = `
     redis.call('ZREM', deadlines, userId)
   end
 
+  local function storeRunningTimer(value)
+    local timer = cjson.decode(value)
+    redis.call('SET', key, value)
+    redis.call('ZADD', deadlines, timer.endsAt, userId)
+  end
+
   local saved = redis.call('GET', key)
 
   if not saved then
@@ -34,9 +41,7 @@ const transitionScript = `
       return nil
     end
 
-    local initial = cjson.decode(ARGV[3])
-    redis.call('SET', key, ARGV[3])
-    redis.call('ZADD', deadlines, initial.endsAt, userId)
+   storeRunningTimer(ARGV[3])
     return ARGV[3]
   end
 
@@ -53,13 +58,19 @@ const transitionScript = `
     return nil
   end
 
-  if action == 'clear' then
-    if state.periodId == ARGV[3] then
-      removeTimer()
-      return 1
-    end
+  if action == 'finish' then
+  if state.periodId ~= ARGV[3] then
     return 0
   end
+
+  if ARGV[4] == '' then
+    removeTimer()
+  else
+    storeRunningTimer(ARGV[4])
+  end
+
+  return 1
+end
 
   if action == 'start' then
     if tracksHistory and state.endsAt then
@@ -113,12 +124,13 @@ export class TimerService implements OnModuleInit, OnModuleDestroy {
 
   private runTimerScript(
     userId: string,
-    action: TimerAction | 'start' | 'due' | 'clear',
+    action: TimerAction | 'start' | 'due' | 'finish',
     value = '',
+    nextValue = '',
   ) {
     return this.redis.eval(transitionScript, {
       keys: [`timer:${userId}`, deadlinesKey],
-      arguments: [action, userId, value],
+      arguments: [action, userId, value, nextValue],
     });
   }
 
@@ -139,16 +151,8 @@ export class TimerService implements OnModuleInit, OnModuleDestroy {
   }
 
   async start(userId: string): Promise<TimerState> {
-    const startedAt = Date.now();
-    const plannedSeconds = 25 * 60;
-
-    const state = {
-      periodId: randomUUID(),
-      kind: 'WORK' as const,
-      plannedSeconds,
-      startedAt,
-      endsAt: startedAt + plannedSeconds * 1000,
-    };
+    const settings = await this.getSettings(userId);
+    const state = await this.planNextPeriod(userId, settings);
 
     const saved = await this.runTimerScript(
       userId,
@@ -161,6 +165,70 @@ export class TimerService implements OnModuleInit, OnModuleDestroy {
     }
 
     return JSON.parse(saved) as TimerState;
+  }
+
+  private getSettings(userId: string) {
+    return this.prisma.timerSettings.findUnique({ where: { userId } });
+  }
+
+  private async planNextPeriod(
+    userId: string,
+    settings: TimerSettings | null,
+  ): Promise<TimerState> {
+    const kind = await this.getNextPeriodKind(
+      userId,
+      settings?.longBreakEvery ?? 4,
+    );
+    const minutesByKind = {
+      WORK: settings?.workMinutes ?? 25,
+      SHORT_BREAK: settings?.shortBreakMinutes ?? 5,
+      LONG_BREAK: settings?.longBreakMinutes ?? 30,
+    };
+
+    const plannedSeconds = minutesByKind[kind] * 60;
+    const startedAt = Date.now();
+
+    return {
+      periodId: randomUUID(),
+      kind,
+      plannedSeconds,
+      startedAt,
+      endsAt: startedAt + plannedSeconds * 1000,
+    };
+  }
+  private async getNextPeriodKind(
+    userId: string,
+    longBreakEvery: number,
+  ): Promise<TimerState['kind']> {
+    const lastPeriod = await this.prisma.periodRecord.findFirst({
+      where: { userId, status: 'COMPLETED' },
+      orderBy: { endedAt: 'desc' },
+      select: { kind: true },
+    });
+
+    if (lastPeriod?.kind !== 'WORK') {
+      return 'WORK';
+    }
+
+    const workCount = await this.countWorkSinceLongBreak(userId);
+    return workCount >= longBreakEvery ? 'LONG_BREAK' : 'SHORT_BREAK';
+  }
+
+  private async countWorkSinceLongBreak(userId: string): Promise<number> {
+    const lastLongBreak = await this.prisma.periodRecord.findFirst({
+      where: { userId, kind: 'LONG_BREAK', status: 'COMPLETED' },
+      orderBy: { endedAt: 'desc' },
+      select: { endedAt: true },
+    });
+
+    return this.prisma.periodRecord.count({
+      where: {
+        userId,
+        kind: 'WORK',
+        status: 'COMPLETED',
+        ...(lastLongBreak ? { endedAt: { gt: lastLongBreak.endedAt } } : {}),
+      },
+    });
   }
 
   async transition(
@@ -217,28 +285,42 @@ export class TimerService implements OnModuleInit, OnModuleDestroy {
 
     for (const userId of userIds) {
       try {
-        const saved = await this.runTimerScript(userId, 'due');
-        if (typeof saved !== 'string') continue;
-
-        const state = JSON.parse(saved) as TimerState;
-        if (
-          !state.periodId ||
-          !(await this.saveCompletedPeriod(userId, state))
-        ) {
-          continue;
+        if (await this.completeTimer(userId)) {
+          completed.push(userId);
         }
-
-        const removed = await this.runTimerScript(
-          userId,
-          'clear',
-          state.periodId,
-        );
-        if (removed === 1) completed.push(userId);
       } catch (error) {
         this.logger.error('Failed to complete a timer', error);
       }
     }
 
     return completed;
+  }
+
+  private async completeTimer(userId: string): Promise<boolean> {
+    const saved = await this.runTimerScript(userId, 'due');
+    if (typeof saved !== 'string') return false;
+
+    const state = JSON.parse(saved) as TimerState;
+    if (!state.periodId || !(await this.saveCompletedPeriod(userId, state))) {
+      return false;
+    }
+
+    const settings = await this.getSettings(userId);
+    const autoStart =
+      state.kind === 'WORK'
+        ? settings?.autoStartBreaks
+        : settings?.autoStartWork;
+    const nextState = autoStart
+      ? await this.planNextPeriod(userId, settings)
+      : null;
+
+    const result = await this.runTimerScript(
+      userId,
+      'finish',
+      state.periodId,
+      nextState ? JSON.stringify(nextState) : '',
+    );
+
+    return result === 1;
   }
 }
