@@ -5,6 +5,7 @@ import { PrismaModule } from '../prisma/prisma.module.js';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { VkStrategy } from './vk.strategy.js';
+import { JwtStrategy } from './jwt.strategy.js';
 
 @Module({
   imports: [
@@ -15,7 +16,7 @@ import { VkStrategy } from './vk.strategy.js';
     }),
     PassportModule.register({ session: false }),
   ],
-  providers: [AuthService, VkStrategy],
+  providers: [AuthService, VkStrategy, JwtStrategy],
   controllers: [AuthController],
 })
 export class AuthModule {}
