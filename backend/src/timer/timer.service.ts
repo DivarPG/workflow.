@@ -353,4 +353,22 @@ export class TimerService implements OnModuleInit, OnModuleDestroy {
 
     return result === 1;
   }
+
+  listPeriods(userId: string) {
+    return this.prisma.periodRecord.findMany({
+      where: { userId },
+      orderBy: [{ endedAt: 'desc' }, { id: 'desc' }],
+      take: 50,
+      select: {
+        id: true,
+        kind: true,
+        status: true,
+        plannedSeconds: true,
+        elapsedSeconds: true,
+        startedAt: true,
+        endedAt: true,
+        tagId: true,
+      },
+    });
+  }
 }
